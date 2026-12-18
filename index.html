@@ -215,7 +215,37 @@ function showSuggestions(matches){
   });
 }
 
-async function search(text){
+// Gesprochenen Satz zerlegen: "Zum Hauptbahnhof mit dem Rad" → Ziel + Verkehrsmittel
+function parseVoice(text){
+  let t = " "+String(text||"").trim().replace(/[.!?]+$/,"")+" ";
+  let mittel = null;
+  const rules = [
+    [/\s(mit\s+((dem|der|den)\s+)?)?(auto|wagen|pkw)\s/i, "auto"],
+    [/\s(mit\s+((dem|der)\s+)?)?(fahr)?rad\s/i, "rad"],
+    [/\s(mit\s+((dem|der|den)\s+)?)?(bus(\s+und|\s*&)\s+bahn|öffis|öpnv|bahn|zug|bus|tram|straßenbahn|s-bahn)\s/i, "oepnv"],
+    [/\s(zu\s+fuß|laufen)\s/i, "oepnv"]
+  ];
+  for(const [re,m] of rules){
+    if(re.test(t)){ mittel = m; t = t.replace(re," "); break; }
+  }
+  t = t.replace(/^\s*(ich\s+will\s+|ich\s+möchte\s+|bring\s+mich\s+)?(nach|zum|zur|zu|in\s+die|ins|in\s+den|an\s+den|an\s+die)\s+/i," ");
+  t = t.replace(/\s+(fahren|gehen|kommen)\s*$/i," ");
+  return {ziel:t.trim(), mittel};
+}
+
+function applyMittel(m){
+  if(!m) return "";
+  const opt = $("mittel").querySelector(`option[value="${m}"]`);
+  if(opt && !opt.disabled){ $("mittel").value = m; return ""; }
+  $("mittel").value = "oepnv";
+  return m==="auto" ? "Auto folgt in Schritt 3 – ich zeige Bus & Bahn. " : "Fahrrad folgt in Schritt 3 – ich zeige Bus & Bahn. ";
+}
+
+async function search(raw){
+  const parsed = parseVoice(raw);
+  const text = parsed.ziel || raw;
+  state.hint = applyMittel(parsed.mittel);
+  if(text !== raw) $("ziel").value = text;
   if(!text.trim()) return;
   status("Suche Ziel …");
   try{
@@ -256,7 +286,7 @@ async function plan(isRefresh){
     const t = new Date().toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"});
     let note = "";
     if(its.length && dayLabel(its[0].startTime)) note = " · heute keine Verbindung mehr";
-    status(its.length ? `Stand ${t} · aktualisiert automatisch jede Minute${note}` : "Keine ÖPNV-Verbindung gefunden.", !its.length);
+    status(its.length ? `${state.hint||""}Stand ${t} · aktualisiert automatisch jede Minute${note}` : "Keine ÖPNV-Verbindung gefunden.", !its.length);
     clearInterval(state.timer);
     state.timer = setInterval(()=>plan(true), 60000);
   }catch(e){
@@ -367,7 +397,7 @@ $("refresh").addEventListener("click", async()=>{ await initLocation(); plan(); 
 // Start: Standort holen, dann ggf. Ziel aus der Adresse (?ziel=...&mittel=...) – Vorbereitung für Siri
 (async()=>{
   const q = new URLSearchParams(location.search);
-  if(q.get("mittel")) $("mittel").value = q.get("mittel");
+  if(q.get("mittel")) state.hint = applyMittel(q.get("mittel"));
   await initLocation();
   if(q.get("ziel")){ $("ziel").value=q.get("ziel"); search(q.get("ziel")); }
 })();
