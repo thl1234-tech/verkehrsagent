@@ -37,7 +37,13 @@
   #suggest div{padding:10px 14px;border-bottom:1px solid var(--line);cursor:pointer}
   #suggest div:last-child{border-bottom:none}
   #suggest small{color:var(--muted);display:block}
-  #map{height:34vh;margin:0 16px;border-radius:14px;overflow:hidden;background:#223}
+  #map,#gmap{height:34vh;margin:0 16px;border-radius:14px;overflow:hidden;background:#223}
+  #gmap{display:none}
+  .btns{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+  .btns a{flex:1;text-align:center;text-decoration:none;font-size:14px;font-weight:600;padding:9px 10px;border-radius:10px;background:var(--card2);color:var(--text);border:1px solid var(--line)}
+  .btns a.primary{background:var(--accent);color:#111;border:none}
+  .traffic{font-size:13px;font-weight:700}
+  .traffic.ok{color:var(--ok)} .traffic.late{color:var(--late)} .traffic.bad{color:var(--bad)}
   #status{padding:10px 16px;color:var(--muted);font-size:14px;min-height:20px}
   #status.err{color:var(--bad)}
   #list{padding:0 16px 24px;display:grid;gap:10px}
@@ -82,24 +88,27 @@
   <div class="row">
     <select id="mittel">
       <option value="oepnv">Bus &amp; Bahn</option>
-      <option value="auto" disabled>Auto (folgt in Schritt 3)</option>
-      <option value="rad" disabled>Fahrrad (folgt in Schritt 3)</option>
+      <option value="auto">Auto (mit Live-Verkehr)</option>
+      <option value="rad">Fahrrad</option>
     </select>
     <button type="button" class="ghost" id="refresh">↻ Neu</button>
   </div>
 </form>
 
 <div id="map"></div>
+<div id="gmap"></div>
 <div id="status"></div>
 <div id="list"></div>
 
 <footer>
+  Auto: Routen und Verkehrslage von Google ·
   Fahrplan- und Echtzeitdaten: <a href="https://transitous.org/sources/" target="_blank" rel="noopener">Transitous und Datenquellen</a> ·
   Karte: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>-Mitwirkende ·
   Private, nicht-kommerzielle Nutzung · Kontakt und Quellcode: siehe GitHub-Repository
 </footer>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="config.js"></script>
 <script>
 "use strict";
 const API = "https://api.transitous.org/api";
@@ -236,9 +245,8 @@ function parseVoice(text){
 function applyMittel(m){
   if(!m) return "";
   const opt = $("mittel").querySelector(`option[value="${m}"]`);
-  if(opt && !opt.disabled){ $("mittel").value = m; return ""; }
-  $("mittel").value = "oepnv";
-  return m==="auto" ? "Auto folgt in Schritt 3 – ich zeige Bus & Bahn. " : "Fahrrad folgt in Schritt 3 – ich zeige Bus & Bahn. ";
+  if(opt && !opt.disabled){ $("mittel").value = m; }
+  return "";
 }
 
 async function search(raw){
@@ -265,8 +273,27 @@ function chooseDest(m){
 }
 
 // ---------- Verbindungen ----------
+function showMap(kind){
+  $("map").style.display = kind==="google" ? "none" : "block";
+  $("gmap").style.display = kind==="google" ? "block" : "none";
+  if(kind!=="google") map.invalidateSize();
+}
+
+function schedule(fn, ms){
+  clearInterval(state.timer);
+  if(ms) state.timer = setInterval(()=>{ if(!document.hidden) fn(true); }, ms);
+}
+
 async function plan(isRefresh){
   if(!state.here || !state.dest) return;
+  const m = $("mittel").value;
+  if(m==="auto") return planAuto(isRefresh);
+  if(m==="rad") return planBike(isRefresh);
+  return planTransit(isRefresh);
+}
+
+async function planTransit(isRefresh){
+  showMap("osm");
   if(!isRefresh) status("Suche die besten Verbindungen …");
   try{
     const res = await api("/v6/plan",{
@@ -287,8 +314,7 @@ async function plan(isRefresh){
     let note = "";
     if(its.length && dayLabel(its[0].startTime)) note = " · heute keine Verbindung mehr";
     status(its.length ? `${state.hint||""}Stand ${t} · aktualisiert automatisch jede Minute${note}` : "Keine ÖPNV-Verbindung gefunden.", !its.length);
-    clearInterval(state.timer);
-    state.timer = setInterval(()=>plan(true), 60000);
+    schedule(planTransit, 60000);
   }catch(e){
     status("Verbindungssuche fehlgeschlagen: "+e.message+". Läuft die App über https?", true);
   }
@@ -382,6 +408,136 @@ function drawMap(fit){
     map.fitBounds(L.latLngBounds(bounds).pad(0.12),{animate:false, maxZoom:16});
   }
 }
+
+// ---------- Fahrrad (Transitous, OpenStreetMap) ----------
+async function planBike(isRefresh){
+  showMap("osm"); schedule(null);
+  status("Suche die Radroute …");
+  try{
+    const res = await api("/v6/plan",{
+      fromPlace:`${state.here.lat},${state.here.lon}`,
+      toPlace:`${state.dest.lat},${state.dest.lon}`,
+      directModes:"BIKE", transitModes:"", maxDirectTime:10800, detailedLegs:true, language:"de"
+    });
+    const r = (res.direct||[])[0];
+    if(!r){ $("list").innerHTML=""; layer.clearLayers(); status("Keine Radroute gefunden – vielleicht zu weit (über 3 Stunden)?", true); return; }
+    state.itineraries=[r]; state.sel=0;
+    const dist = (r.legs||[]).reduce((a,l)=>a+(l.distance||0),0);
+    const arr = new Date(Date.now()+r.duration*1000);
+    $("list").innerHTML = `<div class="it sel">
+      <div class="ithead"><div class="times">🚲 ${Math.round(r.duration/60)} min</div>
+      <div class="meta">${dist?(dist/1000).toFixed(1).replace(".",",")+" km · ":""}an ${arr.toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"})}</div></div>
+      <div class="meta">bis ${esc(state.dest.name)} · Route nach OpenStreetMap, ohne Verkehrslage</div>
+      <div class="btns">${navButtons("rad")}</div></div>`;
+    drawMap(true);
+    status("Radroute berechnet");
+  }catch(e){ status("Radroute fehlgeschlagen: "+e.message, true); }
+}
+
+// ---------- Auto (Google, mit Live-Verkehr) ----------
+let gReady = null;
+window.gm_authFailure = () => status("Google lehnt den Schlüssel ab. Bitte Beschränkungen in der Google Cloud prüfen.", true);
+function loadGoogle(){
+  if(gReady) return gReady;
+  const key = (window.VA_CONFIG||{}).googleKey||"";
+  if(!key || key.startsWith("HIER")) return Promise.reject(new Error("NOKEY"));
+  gReady = new Promise((resolve,reject)=>{
+    window.__vaGoogleInit = resolve;
+    const sc = document.createElement("script");
+    sc.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&v=weekly&language=de&region=DE&loading=async&callback=__vaGoogleInit`;
+    sc.async = true;
+    sc.onerror = ()=>{ gReady=null; reject(new Error("Google Maps lädt nicht")); };
+    document.head.appendChild(sc);
+  });
+  return gReady;
+}
+
+function navButtons(mode){
+  const d = `${state.dest.lat},${state.dest.lon}`;
+  if(mode==="auto"){
+    return `<a class="primary" href="maps://?daddr=${d}&dirflg=d">Apple Karten</a>
+            <a href="https://www.google.com/maps/dir/?api=1&destination=${d}&travelmode=driving">Google Maps</a>`;
+  }
+  return `<a class="primary" href="https://www.google.com/maps/dir/?api=1&destination=${d}&travelmode=bicycling">In Google Maps starten</a>`;
+}
+
+async function planAuto(isRefresh){
+  showMap("google");
+  if(!isRefresh) status("Frage Google nach der Verkehrslage …");
+  try{ await loadGoogle(); }
+  catch(e){
+    $("list").innerHTML=""; schedule(null);
+    status(e.message==="NOKEY" ? "Für Auto fehlt noch der Google-Schlüssel in der Datei config.js." : e.message, true);
+    return;
+  }
+  try{
+    const {Map} = await google.maps.importLibrary("maps");
+    const {Route} = await google.maps.importLibrary("routes");
+    if(!state.gmap){
+      state.gmap = new Map($("gmap"),{center:{lat:state.here.lat,lng:state.here.lon},zoom:13,
+        disableDefaultUI:true, zoomControl:false, gestureHandling:"greedy", clickableIcons:false});
+    }
+    const {routes} = await Route.computeRoutes({
+      origin:{lat:state.here.lat,lng:state.here.lon},
+      destination:{lat:state.dest.lat,lng:state.dest.lon},
+      travelMode:"DRIVING", routingPreference:"TRAFFIC_AWARE", computeAlternativeRoutes:true,
+      language:"de", region:"de",
+      fields:["durationMillis","staticDurationMillis","distanceMeters","path","description","viewport","warnings"]
+    });
+    state.cars = (routes||[]).slice(0,3);
+    if(!isRefresh || state.sel>=state.cars.length) state.sel=0;
+    if(!state.cars.length){ $("list").innerHTML=""; status("Google findet keine Autoroute.", true); return; }
+    renderCar(!isRefresh);
+    const t = new Date().toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"});
+    status(`Stand ${t} · Verkehrslage aktualisiert alle 5 Minuten`);
+    schedule(planAuto, 300000);
+  }catch(e){
+    status("Autoroute fehlgeschlagen: "+(e.message||e), true);
+  }
+}
+
+function renderCar(fit){
+  const html = state.cars.map((r,i)=>{
+    const dur = Math.round((r.durationMillis||0)/60000);
+    const extra = Math.round(((r.durationMillis||0)-(r.staticDurationMillis||r.durationMillis||0))/60000);
+    const arr = new Date(Date.now()+(r.durationMillis||0)).toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"});
+    const tr = extra<=1 ? '<span class="traffic ok">freie Fahrt</span>'
+             : `<span class="traffic ${extra>=10?"bad":"late"}">+${extra} min durch Verkehr</span>`;
+    return `<div class="it ${i===state.sel?"sel":""}" data-i="${i}">
+      <div class="ithead"><div class="times">🚗 ${dur} min</div>
+      <div class="meta">${((r.distanceMeters||0)/1000).toFixed(1).replace(".",",")} km · an ${arr}</div></div>
+      <div class="meta">${r.description?"über "+esc(r.description)+" · ":""}${tr}</div>
+      ${(r.warnings||[]).map(w=>`<div class="alert"><b>Hinweis</b>${esc(w)}</div>`).join("")}
+      ${i===state.sel?`<div class="btns">${navButtons("auto")}</div>`:""}
+    </div>`;
+  }).join("");
+  $("list").innerHTML = html;
+  $("list").querySelectorAll(".it").forEach(el=>el.onclick=e=>{
+    if(e.target.closest("a")) return;
+    state.sel=+el.dataset.i; renderCar(false);
+  });
+  drawCar(fit);
+}
+
+function drawCar(fit){
+  (state.gLines||[]).forEach(o=>o.setMap(null));
+  state.gLines=[];
+  // Alternativen grau, gewählte Route blau obendrauf
+  state.cars.forEach((r,i)=>{
+    const path=(r.path||[]).map(p=>({lat:p.lat, lng:p.lng}));
+    const sel=i===state.sel;
+    state.gLines.push(new google.maps.Polyline({map:state.gmap, path,
+      strokeColor: sel?"#2f8cff":"#8a96a3", strokeOpacity: sel?1:0.7, strokeWeight: sel?6:4, zIndex: sel?2:1}));
+  });
+  const dot=(lat,lng,color)=>new google.maps.Circle({map:state.gmap, center:{lat,lng}, radius:25,
+      strokeColor:"#fff", strokeWeight:2, fillColor:color, fillOpacity:1, zIndex:3});
+  state.gLines.push(dot(state.here.lat,state.here.lon,"#2f8cff"), dot(state.dest.lat,state.dest.lon,"#ff4d5e"));
+  const r=state.cars[state.sel];
+  if(fit && r && r.viewport) state.gmap.fitBounds(r.viewport, 30);
+}
+
+// Verkehrsmittel wechseln → neu rechnen
+$("mittel").addEventListener("change", ()=>{ state.sel=0; plan(); });
 
 // ---------- Bedienung ----------
 let typeTimer=null;
