@@ -45,6 +45,7 @@
   .it.sel{border-color:var(--accent)}
   .ithead{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
   .times{font-size:19px;font-weight:650}
+  .day{font-size:13px;font-weight:700;color:#111;background:var(--accent);padding:2px 6px;border-radius:6px;vertical-align:middle}
   .meta{color:var(--muted);font-size:13px}
   .chain{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px;align-items:center}
   .badge{font-size:13px;font-weight:700;padding:2px 7px;border-radius:6px;background:#456;color:#fff}
@@ -114,6 +115,12 @@ const layer = L.layerGroup().addTo(map);
 let hereMarker = null;
 
 // ---------- Hilfsfunktionen ----------
+function dayLabel(iso){
+  const d=new Date(iso), n=new Date(); const a=new Date(d.getFullYear(),d.getMonth(),d.getDate()), b=new Date(n.getFullYear(),n.getMonth(),n.getDate());
+  const diff=Math.round((a-b)/86400000);
+  if(diff===0) return ""; if(diff===1) return "morgen";
+  return d.toLocaleDateString("de-DE",{weekday:"short",day:"2-digit",month:"2-digit"});
+}
 const fmt = iso => new Date(iso).toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"});
 const mins = (a,b) => Math.round((new Date(a)-new Date(b))/60000);
 const esc = s => String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -228,9 +235,9 @@ function chooseDest(m){
 }
 
 // ---------- Verbindungen ----------
-async function plan(){
+async function plan(isRefresh){
   if(!state.here || !state.dest) return;
-  status("Suche die besten Verbindungen …");
+  if(!isRefresh) status("Suche die besten Verbindungen …");
   try{
     const res = await api("/v6/plan",{
       fromPlace:`${state.here.lat},${state.here.lon}`,
@@ -243,18 +250,21 @@ async function plan(){
     its.sort((a,b)=> (new Date(a.endTime)-new Date(b.endTime)) || (a.transfers-b.transfers));
     its = its.filter(it=>new Date(it.startTime) > Date.now()-60000).slice(0,3);
     const walk = (res.direct||[])[0];
-    state.itineraries = its; state.walk = walk; state.sel = 0;
-    render();
+    state.itineraries = its; state.walk = walk;
+    if(!isRefresh || state.sel>=its.length) state.sel = 0;
+    render(!isRefresh);
     const t = new Date().toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"});
-    status(its.length ? `Stand ${t} · aktualisiert automatisch jede Minute` : "Keine ÖPNV-Verbindung gefunden.", !its.length);
+    let note = "";
+    if(its.length && dayLabel(its[0].startTime)) note = " · heute keine Verbindung mehr";
+    status(its.length ? `Stand ${t} · aktualisiert automatisch jede Minute${note}` : "Keine ÖPNV-Verbindung gefunden.", !its.length);
     clearInterval(state.timer);
-    state.timer = setInterval(plan, 60000);
+    state.timer = setInterval(()=>plan(true), 60000);
   }catch(e){
     status("Verbindungssuche fehlgeschlagen: "+e.message+". Läuft die App über https?", true);
   }
 }
 
-function render(){
+function render(fit){
   const list = $("list");
   let html = state.itineraries.map((it,i)=>{
     const legs = it.legs||[];
@@ -270,7 +280,7 @@ function render(){
     const start = firstTransit ? firstTransit.from : null;
     return `<div class="it ${i===state.sel?"sel":""}" data-i="${i}">
       <div class="ithead">
-        <div class="times">${fmt(it.startTime)} – ${fmt(it.endTime)}</div>
+        <div class="times">${dayLabel(it.startTime)?`<span class="day">${esc(dayLabel(it.startTime))}</span> `:""}${fmt(it.startTime)} – ${fmt(it.endTime)}</div>
         <div class="meta">${Math.round(it.duration/60)} min · ${it.transfers} Umst.</div>
       </div>
       ${start?`<div class="meta">ab <b style="color:var(--text)">${esc(start.name)}</b> um ${fmt(start.departure)}${start.track?" · Gleis/Steig "+esc(start.track):""}</div>`:""}
@@ -283,8 +293,8 @@ function render(){
     html += `<div class="meta" style="padding:2px 4px">Zu Fuß ginge es in ${Math.round(state.walk.duration/60)} min.</div>`;
   }
   list.innerHTML = html;
-  list.querySelectorAll(".it").forEach(el=>el.onclick=()=>{ state.sel=+el.dataset.i; render(); });
-  drawMap();
+  list.querySelectorAll(".it").forEach(el=>el.onclick=()=>{ state.sel=+el.dataset.i; render(true); });
+  drawMap(fit);
 }
 
 function alertHtml(alerts, cls){
@@ -312,23 +322,35 @@ function legHtml(l){
   </div>`;
 }
 
-function drawMap(){
+function plausible(pts, a, b){
+  // Linie verwerfen, wenn ein Punkt weit außerhalb des Rechtecks zwischen Start und Ende liegt
+  const minLat=Math.min(a.lat,b.lat)-0.3, maxLat=Math.max(a.lat,b.lat)+0.3;
+  const minLon=Math.min(a.lon,b.lon)-0.5, maxLon=Math.max(a.lon,b.lon)+0.5;
+  return pts.every(([la,lo])=>la>=minLat&&la<=maxLat&&lo>=minLon&&lo<=maxLon);
+}
+
+function drawMap(fit){
   layer.clearLayers();
   const it = state.itineraries[state.sel]; if(!it) return;
-  const all=[];
+  const bounds=[[state.here.lat,state.here.lon],[state.dest.lat,state.dest.lon]];
   for(const l of it.legs){
-    const g = l.legGeometry; if(!g || !g.points) continue;
-    const pts = decodePolyline(g.points, g.precision); all.push(...pts);
+    const a={lat:l.from.lat,lon:l.from.lon}, b={lat:l.to.lat,lon:l.to.lon};
+    bounds.push([a.lat,a.lon],[b.lat,b.lon]);
+    let pts=null; const g=l.legGeometry;
+    if(g && g.points){ try{ pts=decodePolyline(g.points, g.precision); }catch(_){ pts=null; } }
+    if(!pts || pts.length<2 || !plausible(pts,a,b)) pts=[[a.lat,a.lon],[b.lat,b.lon]];
     const color = l.mode==="WALK" ? "#9aa7b4" : (l.routeColor?"#"+l.routeColor:"#ffcc00");
     L.polyline(pts,{color, weight:l.mode==="WALK"?3:5, dashArray:l.mode==="WALK"?"4 6":null, opacity:.95}).addTo(layer);
     if(l.mode!=="WALK"){
-      L.circleMarker([l.from.lat,l.from.lon],{radius:5,color:"#fff",weight:2,fillColor:color,fillOpacity:1})
+      L.circleMarker([a.lat,a.lon],{radius:5,color:"#fff",weight:2,fillColor:color,fillOpacity:1})
         .bindTooltip(`${l.from.name} ${fmt(l.from.departure)}`).addTo(layer);
     }
   }
   L.circleMarker([state.dest.lat,state.dest.lon],{radius:7,color:"#fff",weight:2,fillColor:"#ff4d5e",fillOpacity:1}).addTo(layer);
-  map.invalidateSize();
-  if(all.length) map.fitBounds(L.latLngBounds(all).pad(0.15),{animate:false});
+  if(fit){
+    map.invalidateSize();
+    map.fitBounds(L.latLngBounds(bounds).pad(0.12),{animate:false, maxZoom:16});
+  }
 }
 
 // ---------- Bedienung ----------
