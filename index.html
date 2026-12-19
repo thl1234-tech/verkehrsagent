@@ -109,7 +109,7 @@
   Auto: Routen und Verkehrslage von Google ·
   Fahrplan- und Echtzeitdaten: <a href="https://transitous.org/sources/" target="_blank" rel="noopener">Transitous und Datenquellen</a> ·
   Karte: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>-Mitwirkende ·
-  Private, nicht-kommerzielle Nutzung · Kontakt und Quellcode: siehe GitHub-Repository
+  Private, nicht-kommerzielle Nutzung · Version 4.3 · Kontakt und Quellcode: siehe GitHub-Repository
 </footer>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
@@ -264,10 +264,12 @@ async function search(raw){
   try{
     const matches = await geocode(text);
     if(!matches.length){ status("Ziel nicht gefunden. Anders formulieren?", true); return; }
-    // Eindeutiger Treffer → direkt los; sonst Auswahl anbieten
-    const top = matches[0], second = matches[1];
-    if(!second || (top.score && second.score && top.score > second.score*1.5)){ chooseDest(top); }
-    else { status("Welches Ziel meinst du?"); showSuggestions(matches); }
+    // Genau passender Name (z. B. "Berlin" = Stadt, nicht "Berlin Drinks") → direkt los; sonst Auswahl anbieten
+    const norm = x => String(x||"").toLowerCase().replace(/[,.\-()]/g," ").replace(/\s+/g," ").trim();
+    const exact = matches.filter(m=>norm(m.name)===norm(text));
+    const pick = exact.find(m=>m.type==="PLACE" && /^place_/.test(m.category||"")) || exact.find(m=>m.type==="STOP") || exact[0];
+    if(pick || matches.length===1){ chooseDest(pick || matches[0]); }
+    else { status("Welches Ziel meinst du? Bitte antippen."); showSuggestions(matches); }
   }catch(e){ status("Zielsuche fehlgeschlagen: "+e.message, true); }
 }
 
