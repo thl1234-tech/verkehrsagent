@@ -39,6 +39,10 @@
   #suggest small{color:var(--muted);display:block}
   #map,#gmap{height:34vh;margin:0 16px;border-radius:14px;overflow:hidden;background:#223}
   #gmap{display:none}
+  #watchbar{display:none;margin:0 16px 10px;padding:10px 12px;border-radius:12px;background:#14324a;border:1px solid #2f8cff;font-size:14px;align-items:center;gap:10px}
+  #watchbar.on{display:flex}
+  #watchbar span{flex:1}
+  #watchbar button{padding:7px 10px;font-size:13px;background:var(--card2);color:var(--text)}
   .btns{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
   .btns a{flex:1;text-align:center;text-decoration:none;font-size:14px;font-weight:600;padding:9px 10px;border-radius:10px;background:var(--card2);color:var(--text);border:1px solid var(--line)}
   .btns a.primary{background:var(--accent);color:#111;border:none}
@@ -95,6 +99,7 @@
   </div>
 </form>
 
+<div id="watchbar"></div>
 <div id="map"></div>
 <div id="gmap"></div>
 <div id="status"></div>
@@ -296,12 +301,20 @@ async function planTransit(isRefresh){
   showMap("osm");
   if(!isRefresh) status("Suche die besten Verbindungen …");
   try{
-    const res = await api("/v6/plan",{
+    // Erst normal suchen (bis 30 min Fußweg), auf dem Land notfalls weiter: 45 min Fußweg, 6 Stunden Zeitfenster
+    const ask = (walk, win) => api("/v6/plan",{
       fromPlace:`${state.here.lat},${state.here.lon}`,
       toPlace: state.dest.id || `${state.dest.lat},${state.dest.lon}`,
       detailedLegs:true, transitModes:"TRANSIT", directModes:"WALK",
+      maxPreTransitTime:walk, maxPostTransitTime:walk, searchWindow:win,
       numItineraries:5, language:"de"
     });
+    let res = await ask(1800, 3600);
+    state.wide = false;
+    if(!(res.itineraries||[]).length){
+      if(!isRefresh) status("Nichts in der Nähe – suche mit längerem Fußweg und größerem Zeitfenster …");
+      res = await ask(2700, 21600); state.wide = true;
+    }
     let its = (res.itineraries||[]).slice();
     // beste = früheste Ankunft, bei Gleichstand weniger Umstiege
     its.sort((a,b)=> (new Date(a.endTime)-new Date(b.endTime)) || (a.transfers-b.transfers));
@@ -313,6 +326,7 @@ async function planTransit(isRefresh){
     const t = new Date().toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"});
     let note = "";
     if(its.length && dayLabel(its[0].startTime)) note = " · heute keine Verbindung mehr";
+    if(its.length && state.wide) note += " · erweiterte Suche: längerer Fußweg zur Haltestelle";
     status(its.length ? `${state.hint||""}Stand ${t} · aktualisiert automatisch jede Minute${note}` : "Keine ÖPNV-Verbindung gefunden.", !its.length);
     schedule(planTransit, 60000);
   }catch(e){
@@ -342,14 +356,19 @@ function render(fit){
       ${start?`<div class="meta">ab <b style="color:var(--text)">${esc(start.name)}</b> um ${fmt(start.departure)}${start.track?" · Gleis/Steig "+esc(start.track):""}</div>`:""}
       ${hasProblem?'<div class="warnflag">⚠️ Verspätung oder Störung – antippen</div>':""}
       <div class="chain">${chain}</div>
-      <div class="legs">${legs.map(legHtml).join("")}</div>
+      <div class="legs">${legs.map(legHtml).join("")}
+        <div class="btns"><a class="primary" href="#" data-watch="${i}">🔔 Diese Fahrt beobachten</a></div></div>
     </div>`;
   }).join("");
   if(state.walk && state.walk.duration < 3600){
     html += `<div class="meta" style="padding:2px 4px">Zu Fuß ginge es in ${Math.round(state.walk.duration/60)} min.</div>`;
   }
   list.innerHTML = html;
-  list.querySelectorAll(".it").forEach(el=>el.onclick=()=>{ state.sel=+el.dataset.i; render(true); });
+  list.querySelectorAll(".it").forEach(el=>el.onclick=e=>{
+    const w=e.target.closest("[data-watch]");
+    if(w){ e.preventDefault(); e.stopPropagation(); watchTrip(state.itineraries[+w.dataset.watch]); return; }
+    state.sel=+el.dataset.i; render(true);
+  });
   drawMap(fit);
 }
 
@@ -538,6 +557,79 @@ function drawCar(fit){
 
 // Verkehrsmittel wechseln → neu rechnen
 $("mittel").addEventListener("change", ()=>{ state.sel=0; plan(); });
+
+// ---------- Fahrt beobachten (Push-Meldungen) ----------
+const cfg = window.VA_CONFIG||{};
+const pushUrl = () => (cfg.pushServer && !cfg.pushServer.startsWith("HIER")) ? cfg.pushServer.replace(/\/$/,"") : null;
+const isStandalone = () => window.navigator.standalone===true || window.matchMedia("(display-mode: standalone)").matches;
+
+function lineLabel(l){
+  const n=modeLabel(l);
+  if(/^\d/.test(n)){ const p={TRAM:"Tram",BUS:"Bus",COACH:"Bus",SUBWAY:"U",FERRY:"Fähre"}[l.mode]; if(p) return p+" "+n; }
+  return n;
+}
+
+function b64ToBytes(str){
+  const s=atob(str.replace(/-/g,"+").replace(/_/g,"/")+"===".slice((str.length+3)%4));
+  return Uint8Array.from(s,c=>c.charCodeAt(0));
+}
+
+function loadWatch(){
+  try{ const w=JSON.parse(localStorage.getItem("va-watch")||"null"); if(w && new Date(w.until)>new Date()) return w; }catch(_){}
+  return null;
+}
+function showWatchbar(){
+  const w=loadWatch(), bar=$("watchbar");
+  if(!w){ bar.className=""; bar.innerHTML=""; return; }
+  bar.className="on";
+  bar.innerHTML=`<span>🔔 Beobachtet: ${esc(w.label)}</span><button type="button" id="unwatch">Beenden</button>`;
+  $("unwatch").onclick=async()=>{
+    try{ if(pushUrl()) await fetch(`${pushUrl()}/watch?id=${encodeURIComponent(w.id)}`,{method:"DELETE"}); }catch(_){}
+    try{ localStorage.removeItem("va-watch"); }catch(_){}
+    showWatchbar(); status("Beobachtung beendet.");
+  };
+}
+
+async function watchTrip(it){
+  if(!it) return;
+  if(!("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window) || !isStandalone()){
+    status("Push-Meldungen gehen nur, wenn du den Verkehrsagenten über sein Symbol auf dem Home-Bildschirm öffnest (nicht im Safari-Tab).", true); return;
+  }
+  // Erlaubnis direkt beim Tippen anfragen – sonst blockiert iOS die Abfrage
+  const permission = await Notification.requestPermission();
+  if(permission!=="granted"){ status("Mitteilungen sind nicht erlaubt. Einstellungen → Mitteilungen → Verkehr.", true); return; }
+  const server = pushUrl();
+  if(!server){ status("Die Adresse des Push-Servers fehlt noch in config.js.", true); return; }
+  status("Starte Beobachtung …");
+  try{
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if(!sub){
+      const {publicKey} = await (await fetch(`${server}/vapid`)).json();
+      sub = await reg.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:b64ToBytes(publicKey)});
+    }
+    const legs = it.legs.filter(l=>l.mode!=="WALK" && l.tripId).map(l=>({
+      tripId:l.tripId, line:lineLabel(l),
+      fromId:l.from.stopId, fromName:l.from.name, toId:l.to.stopId, toName:l.to.name,
+      schedDep:l.from.scheduledDeparture||l.from.departure, schedArr:l.to.scheduledArrival||l.to.arrival,
+      dep:l.from.departure, arr:l.to.arrival
+    }));
+    if(!legs.length){ status("Diese Verbindung hat keine Fahrt, die sich beobachten lässt.", true); return; }
+    const first = it.legs.find(l=>l.mode!=="WALK");
+    const label = `${legs[0].line} ab ${first.from.name} ${fmt(first.from.departure)} → ${state.dest.name}`;
+    const until = new Date(new Date(it.endTime).getTime()+30*60000).toISOString();
+    const r = await fetch(`${server}/watch`,{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({subscription:sub.toJSON?sub.toJSON():sub, label, until, legs})});
+    const data = await r.json();
+    if(!r.ok) throw new Error(data.error||("Server "+r.status));
+    try{ localStorage.setItem("va-watch", JSON.stringify({id:data.id, label, until})); }catch(_){}
+    showWatchbar();
+    status("Beobachtung läuft. Du bekommst gleich eine Bestätigung als Mitteilung.");
+  }catch(e){ status("Beobachtung fehlgeschlagen: "+(e.message||e), true); }
+}
+
+if("serviceWorker" in navigator){ navigator.serviceWorker.register("sw.js").catch(()=>{}); }
+showWatchbar();
 
 // ---------- Bedienung ----------
 let typeTimer=null;
