@@ -37,17 +37,7 @@
   #suggest div{padding:10px 14px;border-bottom:1px solid var(--line);cursor:pointer}
   #suggest div:last-child{border-bottom:none}
   #suggest small{color:var(--muted);display:block}
-  #map,#gmap{height:34vh;margin:0 16px;border-radius:14px;overflow:hidden;background:#223}
-  #gmap{display:none}
-  #watchbar{display:none;margin:0 16px 10px;padding:10px 12px;border-radius:12px;background:#14324a;border:1px solid #2f8cff;font-size:14px;align-items:center;gap:10px}
-  #watchbar.on{display:flex}
-  #watchbar span{flex:1}
-  #watchbar button{padding:7px 10px;font-size:13px;background:var(--card2);color:var(--text)}
-  .btns{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
-  .btns a{flex:1;text-align:center;text-decoration:none;font-size:14px;font-weight:600;padding:9px 10px;border-radius:10px;background:var(--card2);color:var(--text);border:1px solid var(--line)}
-  .btns a.primary{background:var(--accent);color:#111;border:none}
-  .traffic{font-size:13px;font-weight:700}
-  .traffic.ok{color:var(--ok)} .traffic.late{color:var(--late)} .traffic.bad{color:var(--bad)}
+  #map{height:34vh;margin:0 16px;border-radius:14px;overflow:hidden;background:#223}
   #status{padding:10px 16px;color:var(--muted);font-size:14px;min-height:20px}
   #status.err{color:var(--bad)}
   #list{padding:0 16px 24px;display:grid;gap:10px}
@@ -55,7 +45,6 @@
   .it.sel{border-color:var(--accent)}
   .ithead{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
   .times{font-size:19px;font-weight:650}
-  .day{font-size:13px;font-weight:700;color:#111;background:var(--accent);padding:2px 6px;border-radius:6px;vertical-align:middle}
   .meta{color:var(--muted);font-size:13px}
   .chain{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px;align-items:center}
   .badge{font-size:13px;font-weight:700;padding:2px 7px;border-radius:6px;background:#456;color:#fff}
@@ -92,28 +81,24 @@
   <div class="row">
     <select id="mittel">
       <option value="oepnv">Bus &amp; Bahn</option>
-      <option value="auto">Auto (mit Live-Verkehr)</option>
-      <option value="rad">Fahrrad</option>
+      <option value="auto" disabled>Auto (folgt in Schritt 3)</option>
+      <option value="rad" disabled>Fahrrad (folgt in Schritt 3)</option>
     </select>
     <button type="button" class="ghost" id="refresh">↻ Neu</button>
   </div>
 </form>
 
-<div id="watchbar"></div>
 <div id="map"></div>
-<div id="gmap"></div>
 <div id="status"></div>
 <div id="list"></div>
 
 <footer>
-  Auto: Routen und Verkehrslage von Google ·
   Fahrplan- und Echtzeitdaten: <a href="https://transitous.org/sources/" target="_blank" rel="noopener">Transitous und Datenquellen</a> ·
   Karte: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>-Mitwirkende ·
-  Private, nicht-kommerzielle Nutzung · Version 4.3 · Kontakt und Quellcode: siehe GitHub-Repository
+  Private, nicht-kommerzielle Nutzung · Kontakt und Quellcode: siehe GitHub-Repository
 </footer>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<script src="config.js"></script>
 <script>
 "use strict";
 const API = "https://api.transitous.org/api";
@@ -129,12 +114,6 @@ const layer = L.layerGroup().addTo(map);
 let hereMarker = null;
 
 // ---------- Hilfsfunktionen ----------
-function dayLabel(iso){
-  const d=new Date(iso), n=new Date(); const a=new Date(d.getFullYear(),d.getMonth(),d.getDate()), b=new Date(n.getFullYear(),n.getMonth(),n.getDate());
-  const diff=Math.round((a-b)/86400000);
-  if(diff===0) return ""; if(diff===1) return "morgen";
-  return d.toLocaleDateString("de-DE",{weekday:"short",day:"2-digit",month:"2-digit"});
-}
 const fmt = iso => new Date(iso).toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"});
 const mins = (a,b) => Math.round((new Date(a)-new Date(b))/60000);
 const esc = s => String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -229,47 +208,16 @@ function showSuggestions(matches){
   });
 }
 
-// Gesprochenen Satz zerlegen: "Zum Hauptbahnhof mit dem Rad" → Ziel + Verkehrsmittel
-function parseVoice(text){
-  let t = " "+String(text||"").trim().replace(/[.!?]+$/,"")+" ";
-  let mittel = null;
-  const rules = [
-    [/\s(mit\s+((dem|der|den)\s+)?)?(auto|wagen|pkw)\s/i, "auto"],
-    [/\s(mit\s+((dem|der)\s+)?)?(fahr)?rad\s/i, "rad"],
-    [/\s(mit\s+((dem|der|den)\s+)?)?(bus(\s+und|\s*&)\s+bahn|öffis|öpnv|bahn|zug|bus|tram|straßenbahn|s-bahn)\s/i, "oepnv"],
-    [/\s(zu\s+fuß|laufen)\s/i, "oepnv"]
-  ];
-  for(const [re,m] of rules){
-    if(re.test(t)){ mittel = m; t = t.replace(re," "); break; }
-  }
-  t = t.replace(/^\s*(ich\s+will\s+|ich\s+möchte\s+|bring\s+mich\s+)?(nach|zum|zur|zu|in\s+die|ins|in\s+den|an\s+den|an\s+die)\s+/i," ");
-  t = t.replace(/\s+(fahren|gehen|kommen)\s*$/i," ");
-  return {ziel:t.trim(), mittel};
-}
-
-function applyMittel(m){
-  if(!m) return "";
-  const opt = $("mittel").querySelector(`option[value="${m}"]`);
-  if(opt && !opt.disabled){ $("mittel").value = m; }
-  return "";
-}
-
-async function search(raw){
-  const parsed = parseVoice(raw);
-  const text = parsed.ziel || raw;
-  state.hint = applyMittel(parsed.mittel);
-  if(text !== raw) $("ziel").value = text;
+async function search(text){
   if(!text.trim()) return;
   status("Suche Ziel …");
   try{
     const matches = await geocode(text);
     if(!matches.length){ status("Ziel nicht gefunden. Anders formulieren?", true); return; }
-    // Genau passender Name (z. B. "Berlin" = Stadt, nicht "Berlin Drinks") → direkt los; sonst Auswahl anbieten
-    const norm = x => String(x||"").toLowerCase().replace(/[,.\-()]/g," ").replace(/\s+/g," ").trim();
-    const exact = matches.filter(m=>norm(m.name)===norm(text));
-    const pick = exact.find(m=>m.type==="PLACE" && /^place_/.test(m.category||"")) || exact.find(m=>m.type==="STOP") || exact[0];
-    if(pick || matches.length===1){ chooseDest(pick || matches[0]); }
-    else { status("Welches Ziel meinst du? Bitte antippen."); showSuggestions(matches); }
+    // Eindeutiger Treffer → direkt los; sonst Auswahl anbieten
+    const top = matches[0], second = matches[1];
+    if(!second || (top.score && second.score && top.score > second.score*1.5)){ chooseDest(top); }
+    else { status("Welches Ziel meinst du?"); showSuggestions(matches); }
   }catch(e){ status("Zielsuche fehlgeschlagen: "+e.message, true); }
 }
 
@@ -280,63 +228,33 @@ function chooseDest(m){
 }
 
 // ---------- Verbindungen ----------
-function showMap(kind){
-  $("map").style.display = kind==="google" ? "none" : "block";
-  $("gmap").style.display = kind==="google" ? "block" : "none";
-  if(kind!=="google") map.invalidateSize();
-}
-
-function schedule(fn, ms){
-  clearInterval(state.timer);
-  if(ms) state.timer = setInterval(()=>{ if(!document.hidden) fn(true); }, ms);
-}
-
-async function plan(isRefresh){
+async function plan(){
   if(!state.here || !state.dest) return;
-  const m = $("mittel").value;
-  if(m==="auto") return planAuto(isRefresh);
-  if(m==="rad") return planBike(isRefresh);
-  return planTransit(isRefresh);
-}
-
-async function planTransit(isRefresh){
-  showMap("osm");
-  if(!isRefresh) status("Suche die besten Verbindungen …");
+  status("Suche die besten Verbindungen …");
   try{
-    // Erst normal suchen (bis 30 min Fußweg), auf dem Land notfalls weiter: 45 min Fußweg, 6 Stunden Zeitfenster
-    const ask = (walk, win) => api("/v6/plan",{
+    const res = await api("/v6/plan",{
       fromPlace:`${state.here.lat},${state.here.lon}`,
       toPlace: state.dest.id || `${state.dest.lat},${state.dest.lon}`,
       detailedLegs:true, transitModes:"TRANSIT", directModes:"WALK",
-      maxPreTransitTime:walk, maxPostTransitTime:walk, searchWindow:win,
       numItineraries:5, language:"de"
     });
-    let res = await ask(1800, 3600);
-    state.wide = false;
-    if(!(res.itineraries||[]).length){
-      if(!isRefresh) status("Nichts in der Nähe – suche mit längerem Fußweg und größerem Zeitfenster …");
-      res = await ask(2700, 21600); state.wide = true;
-    }
     let its = (res.itineraries||[]).slice();
     // beste = früheste Ankunft, bei Gleichstand weniger Umstiege
     its.sort((a,b)=> (new Date(a.endTime)-new Date(b.endTime)) || (a.transfers-b.transfers));
     its = its.filter(it=>new Date(it.startTime) > Date.now()-60000).slice(0,3);
     const walk = (res.direct||[])[0];
-    state.itineraries = its; state.walk = walk;
-    if(!isRefresh || state.sel>=its.length) state.sel = 0;
-    render(!isRefresh);
+    state.itineraries = its; state.walk = walk; state.sel = 0;
+    render();
     const t = new Date().toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"});
-    let note = "";
-    if(its.length && dayLabel(its[0].startTime)) note = " · heute keine Verbindung mehr";
-    if(its.length && state.wide) note += " · erweiterte Suche: längerer Fußweg zur Haltestelle";
-    status(its.length ? `${state.hint||""}Stand ${t} · aktualisiert automatisch jede Minute${note}` : "Keine ÖPNV-Verbindung gefunden.", !its.length);
-    schedule(planTransit, 60000);
+    status(its.length ? `Stand ${t} · aktualisiert automatisch jede Minute` : "Keine ÖPNV-Verbindung gefunden.", !its.length);
+    clearInterval(state.timer);
+    state.timer = setInterval(plan, 60000);
   }catch(e){
     status("Verbindungssuche fehlgeschlagen: "+e.message+". Läuft die App über https?", true);
   }
 }
 
-function render(fit){
+function render(){
   const list = $("list");
   let html = state.itineraries.map((it,i)=>{
     const legs = it.legs||[];
@@ -352,26 +270,21 @@ function render(fit){
     const start = firstTransit ? firstTransit.from : null;
     return `<div class="it ${i===state.sel?"sel":""}" data-i="${i}">
       <div class="ithead">
-        <div class="times">${dayLabel(it.startTime)?`<span class="day">${esc(dayLabel(it.startTime))}</span> `:""}${fmt(it.startTime)} – ${fmt(it.endTime)}</div>
+        <div class="times">${fmt(it.startTime)} – ${fmt(it.endTime)}</div>
         <div class="meta">${Math.round(it.duration/60)} min · ${it.transfers} Umst.</div>
       </div>
       ${start?`<div class="meta">ab <b style="color:var(--text)">${esc(start.name)}</b> um ${fmt(start.departure)}${start.track?" · Gleis/Steig "+esc(start.track):""}</div>`:""}
       ${hasProblem?'<div class="warnflag">⚠️ Verspätung oder Störung – antippen</div>':""}
       <div class="chain">${chain}</div>
-      <div class="legs">${legs.map(legHtml).join("")}
-        <div class="btns"><a class="primary" href="#" data-watch="${i}">🔔 Diese Fahrt beobachten</a></div></div>
+      <div class="legs">${legs.map(legHtml).join("")}</div>
     </div>`;
   }).join("");
   if(state.walk && state.walk.duration < 3600){
     html += `<div class="meta" style="padding:2px 4px">Zu Fuß ginge es in ${Math.round(state.walk.duration/60)} min.</div>`;
   }
   list.innerHTML = html;
-  list.querySelectorAll(".it").forEach(el=>el.onclick=e=>{
-    const w=e.target.closest("[data-watch]");
-    if(w){ e.preventDefault(); e.stopPropagation(); watchTrip(state.itineraries[+w.dataset.watch]); return; }
-    state.sel=+el.dataset.i; render(true);
-  });
-  drawMap(fit);
+  list.querySelectorAll(".it").forEach(el=>el.onclick=()=>{ state.sel=+el.dataset.i; render(); });
+  drawMap();
 }
 
 function alertHtml(alerts, cls){
@@ -399,239 +312,24 @@ function legHtml(l){
   </div>`;
 }
 
-function plausible(pts, a, b){
-  // Linie verwerfen, wenn ein Punkt weit außerhalb des Rechtecks zwischen Start und Ende liegt
-  const minLat=Math.min(a.lat,b.lat)-0.3, maxLat=Math.max(a.lat,b.lat)+0.3;
-  const minLon=Math.min(a.lon,b.lon)-0.5, maxLon=Math.max(a.lon,b.lon)+0.5;
-  return pts.every(([la,lo])=>la>=minLat&&la<=maxLat&&lo>=minLon&&lo<=maxLon);
-}
-
-function drawMap(fit){
+function drawMap(){
   layer.clearLayers();
   const it = state.itineraries[state.sel]; if(!it) return;
-  const bounds=[[state.here.lat,state.here.lon],[state.dest.lat,state.dest.lon]];
+  const all=[];
   for(const l of it.legs){
-    const a={lat:l.from.lat,lon:l.from.lon}, b={lat:l.to.lat,lon:l.to.lon};
-    bounds.push([a.lat,a.lon],[b.lat,b.lon]);
-    let pts=null; const g=l.legGeometry;
-    if(g && g.points){ try{ pts=decodePolyline(g.points, g.precision); }catch(_){ pts=null; } }
-    if(!pts || pts.length<2 || !plausible(pts,a,b)) pts=[[a.lat,a.lon],[b.lat,b.lon]];
+    const g = l.legGeometry; if(!g || !g.points) continue;
+    const pts = decodePolyline(g.points, g.precision); all.push(...pts);
     const color = l.mode==="WALK" ? "#9aa7b4" : (l.routeColor?"#"+l.routeColor:"#ffcc00");
     L.polyline(pts,{color, weight:l.mode==="WALK"?3:5, dashArray:l.mode==="WALK"?"4 6":null, opacity:.95}).addTo(layer);
     if(l.mode!=="WALK"){
-      L.circleMarker([a.lat,a.lon],{radius:5,color:"#fff",weight:2,fillColor:color,fillOpacity:1})
+      L.circleMarker([l.from.lat,l.from.lon],{radius:5,color:"#fff",weight:2,fillColor:color,fillOpacity:1})
         .bindTooltip(`${l.from.name} ${fmt(l.from.departure)}`).addTo(layer);
     }
   }
   L.circleMarker([state.dest.lat,state.dest.lon],{radius:7,color:"#fff",weight:2,fillColor:"#ff4d5e",fillOpacity:1}).addTo(layer);
-  if(fit){
-    map.invalidateSize();
-    map.fitBounds(L.latLngBounds(bounds).pad(0.12),{animate:false, maxZoom:16});
-  }
+  map.invalidateSize();
+  if(all.length) map.fitBounds(L.latLngBounds(all).pad(0.15),{animate:false});
 }
-
-// ---------- Fahrrad (Transitous, OpenStreetMap) ----------
-async function planBike(isRefresh){
-  showMap("osm"); schedule(null);
-  status("Suche die Radroute …");
-  try{
-    const res = await api("/v6/plan",{
-      fromPlace:`${state.here.lat},${state.here.lon}`,
-      toPlace:`${state.dest.lat},${state.dest.lon}`,
-      directModes:"BIKE", transitModes:"", maxDirectTime:10800, detailedLegs:true, language:"de"
-    });
-    const r = (res.direct||[])[0];
-    if(!r){ $("list").innerHTML=""; layer.clearLayers(); status("Keine Radroute gefunden – vielleicht zu weit (über 3 Stunden)?", true); return; }
-    state.itineraries=[r]; state.sel=0;
-    const dist = (r.legs||[]).reduce((a,l)=>a+(l.distance||0),0);
-    const arr = new Date(Date.now()+r.duration*1000);
-    $("list").innerHTML = `<div class="it sel">
-      <div class="ithead"><div class="times">🚲 ${Math.round(r.duration/60)} min</div>
-      <div class="meta">${dist?(dist/1000).toFixed(1).replace(".",",")+" km · ":""}an ${arr.toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"})}</div></div>
-      <div class="meta">bis ${esc(state.dest.name)} · Route nach OpenStreetMap, ohne Verkehrslage</div>
-      <div class="btns">${navButtons("rad")}</div></div>`;
-    drawMap(true);
-    status("Radroute berechnet");
-  }catch(e){ status("Radroute fehlgeschlagen: "+e.message, true); }
-}
-
-// ---------- Auto (Google, mit Live-Verkehr) ----------
-let gReady = null;
-window.gm_authFailure = () => status("Google lehnt den Schlüssel ab. Bitte Beschränkungen in der Google Cloud prüfen.", true);
-function loadGoogle(){
-  if(gReady) return gReady;
-  const key = (window.VA_CONFIG||{}).googleKey||"";
-  if(!key || key.startsWith("HIER")) return Promise.reject(new Error("NOKEY"));
-  gReady = new Promise((resolve,reject)=>{
-    window.__vaGoogleInit = resolve;
-    const sc = document.createElement("script");
-    sc.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&v=weekly&language=de&region=DE&loading=async&callback=__vaGoogleInit`;
-    sc.async = true;
-    sc.onerror = ()=>{ gReady=null; reject(new Error("Google Maps lädt nicht")); };
-    document.head.appendChild(sc);
-  });
-  return gReady;
-}
-
-function navButtons(mode){
-  const d = `${state.dest.lat},${state.dest.lon}`;
-  if(mode==="auto"){
-    return `<a class="primary" href="maps://?daddr=${d}&dirflg=d">Apple Karten</a>
-            <a href="https://www.google.com/maps/dir/?api=1&destination=${d}&travelmode=driving">Google Maps</a>`;
-  }
-  return `<a class="primary" href="https://www.google.com/maps/dir/?api=1&destination=${d}&travelmode=bicycling">In Google Maps starten</a>`;
-}
-
-async function planAuto(isRefresh){
-  showMap("google");
-  if(!isRefresh) status("Frage Google nach der Verkehrslage …");
-  try{ await loadGoogle(); }
-  catch(e){
-    $("list").innerHTML=""; schedule(null);
-    status(e.message==="NOKEY" ? "Für Auto fehlt noch der Google-Schlüssel in der Datei config.js." : e.message, true);
-    return;
-  }
-  try{
-    const {Map} = await google.maps.importLibrary("maps");
-    const {Route} = await google.maps.importLibrary("routes");
-    if(!state.gmap){
-      state.gmap = new Map($("gmap"),{center:{lat:state.here.lat,lng:state.here.lon},zoom:13,
-        disableDefaultUI:true, zoomControl:false, gestureHandling:"greedy", clickableIcons:false});
-    }
-    const {routes} = await Route.computeRoutes({
-      origin:{lat:state.here.lat,lng:state.here.lon},
-      destination:{lat:state.dest.lat,lng:state.dest.lon},
-      travelMode:"DRIVING", routingPreference:"TRAFFIC_AWARE", computeAlternativeRoutes:true,
-      language:"de", region:"de",
-      fields:["durationMillis","staticDurationMillis","distanceMeters","path","description","viewport","warnings"]
-    });
-    state.cars = (routes||[]).slice(0,3);
-    if(!isRefresh || state.sel>=state.cars.length) state.sel=0;
-    if(!state.cars.length){ $("list").innerHTML=""; status("Google findet keine Autoroute.", true); return; }
-    renderCar(!isRefresh);
-    const t = new Date().toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"});
-    status(`Stand ${t} · Verkehrslage aktualisiert alle 5 Minuten`);
-    schedule(planAuto, 300000);
-  }catch(e){
-    status("Autoroute fehlgeschlagen: "+(e.message||e), true);
-  }
-}
-
-function renderCar(fit){
-  const html = state.cars.map((r,i)=>{
-    const dur = Math.round((r.durationMillis||0)/60000);
-    const extra = Math.round(((r.durationMillis||0)-(r.staticDurationMillis||r.durationMillis||0))/60000);
-    const arr = new Date(Date.now()+(r.durationMillis||0)).toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"});
-    const tr = extra<=1 ? '<span class="traffic ok">freie Fahrt</span>'
-             : `<span class="traffic ${extra>=10?"bad":"late"}">+${extra} min durch Verkehr</span>`;
-    return `<div class="it ${i===state.sel?"sel":""}" data-i="${i}">
-      <div class="ithead"><div class="times">🚗 ${dur} min</div>
-      <div class="meta">${((r.distanceMeters||0)/1000).toFixed(1).replace(".",",")} km · an ${arr}</div></div>
-      <div class="meta">${r.description?"über "+esc(r.description)+" · ":""}${tr}</div>
-      ${(r.warnings||[]).map(w=>`<div class="alert"><b>Hinweis</b>${esc(w)}</div>`).join("")}
-      ${i===state.sel?`<div class="btns">${navButtons("auto")}</div>`:""}
-    </div>`;
-  }).join("");
-  $("list").innerHTML = html;
-  $("list").querySelectorAll(".it").forEach(el=>el.onclick=e=>{
-    if(e.target.closest("a")) return;
-    state.sel=+el.dataset.i; renderCar(false);
-  });
-  drawCar(fit);
-}
-
-function drawCar(fit){
-  (state.gLines||[]).forEach(o=>o.setMap(null));
-  state.gLines=[];
-  // Alternativen grau, gewählte Route blau obendrauf
-  state.cars.forEach((r,i)=>{
-    const path=(r.path||[]).map(p=>({lat:p.lat, lng:p.lng}));
-    const sel=i===state.sel;
-    state.gLines.push(new google.maps.Polyline({map:state.gmap, path,
-      strokeColor: sel?"#2f8cff":"#8a96a3", strokeOpacity: sel?1:0.7, strokeWeight: sel?6:4, zIndex: sel?2:1}));
-  });
-  const dot=(lat,lng,color)=>new google.maps.Circle({map:state.gmap, center:{lat,lng}, radius:25,
-      strokeColor:"#fff", strokeWeight:2, fillColor:color, fillOpacity:1, zIndex:3});
-  state.gLines.push(dot(state.here.lat,state.here.lon,"#2f8cff"), dot(state.dest.lat,state.dest.lon,"#ff4d5e"));
-  const r=state.cars[state.sel];
-  if(fit && r && r.viewport) state.gmap.fitBounds(r.viewport, 30);
-}
-
-// Verkehrsmittel wechseln → neu rechnen
-$("mittel").addEventListener("change", ()=>{ state.sel=0; plan(); });
-
-// ---------- Fahrt beobachten (Push-Meldungen) ----------
-const cfg = window.VA_CONFIG||{};
-const pushUrl = () => (cfg.pushServer && !cfg.pushServer.startsWith("HIER")) ? cfg.pushServer.replace(/\/$/,"") : null;
-const isStandalone = () => window.navigator.standalone===true || window.matchMedia("(display-mode: standalone)").matches;
-
-function lineLabel(l){
-  const n=modeLabel(l);
-  if(/^\d/.test(n)){ const p={TRAM:"Tram",BUS:"Bus",COACH:"Bus",SUBWAY:"U",FERRY:"Fähre"}[l.mode]; if(p) return p+" "+n; }
-  return n;
-}
-
-function b64ToBytes(str){
-  const s=atob(str.replace(/-/g,"+").replace(/_/g,"/")+"===".slice((str.length+3)%4));
-  return Uint8Array.from(s,c=>c.charCodeAt(0));
-}
-
-function loadWatch(){
-  try{ const w=JSON.parse(localStorage.getItem("va-watch")||"null"); if(w && new Date(w.until)>new Date()) return w; }catch(_){}
-  return null;
-}
-function showWatchbar(){
-  const w=loadWatch(), bar=$("watchbar");
-  if(!w){ bar.className=""; bar.innerHTML=""; return; }
-  bar.className="on";
-  bar.innerHTML=`<span>🔔 Beobachtet: ${esc(w.label)}</span><button type="button" id="unwatch">Beenden</button>`;
-  $("unwatch").onclick=async()=>{
-    try{ if(pushUrl()) await fetch(`${pushUrl()}/watch?id=${encodeURIComponent(w.id)}`,{method:"DELETE"}); }catch(_){}
-    try{ localStorage.removeItem("va-watch"); }catch(_){}
-    showWatchbar(); status("Beobachtung beendet.");
-  };
-}
-
-async function watchTrip(it){
-  if(!it) return;
-  if(!("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window) || !isStandalone()){
-    status("Push-Meldungen gehen nur, wenn du den Verkehrsagenten über sein Symbol auf dem Home-Bildschirm öffnest (nicht im Safari-Tab).", true); return;
-  }
-  // Erlaubnis direkt beim Tippen anfragen – sonst blockiert iOS die Abfrage
-  const permission = await Notification.requestPermission();
-  if(permission!=="granted"){ status("Mitteilungen sind nicht erlaubt. Einstellungen → Mitteilungen → Verkehr.", true); return; }
-  const server = pushUrl();
-  if(!server){ status("Die Adresse des Push-Servers fehlt noch in config.js.", true); return; }
-  status("Starte Beobachtung …");
-  try{
-    const reg = await navigator.serviceWorker.ready;
-    let sub = await reg.pushManager.getSubscription();
-    if(!sub){
-      const {publicKey} = await (await fetch(`${server}/vapid`)).json();
-      sub = await reg.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:b64ToBytes(publicKey)});
-    }
-    const legs = it.legs.filter(l=>l.mode!=="WALK" && l.tripId).map(l=>({
-      tripId:l.tripId, line:lineLabel(l),
-      fromId:l.from.stopId, fromName:l.from.name, toId:l.to.stopId, toName:l.to.name,
-      schedDep:l.from.scheduledDeparture||l.from.departure, schedArr:l.to.scheduledArrival||l.to.arrival,
-      dep:l.from.departure, arr:l.to.arrival
-    }));
-    if(!legs.length){ status("Diese Verbindung hat keine Fahrt, die sich beobachten lässt.", true); return; }
-    const first = it.legs.find(l=>l.mode!=="WALK");
-    const label = `${legs[0].line} ab ${first.from.name} ${fmt(first.from.departure)} → ${state.dest.name}`;
-    const until = new Date(new Date(it.endTime).getTime()+30*60000).toISOString();
-    const r = await fetch(`${server}/watch`,{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({subscription:sub.toJSON?sub.toJSON():sub, label, until, legs})});
-    const data = await r.json();
-    if(!r.ok) throw new Error(data.error||("Server "+r.status));
-    try{ localStorage.setItem("va-watch", JSON.stringify({id:data.id, label, until})); }catch(_){}
-    showWatchbar();
-    status("Beobachtung läuft. Du bekommst gleich eine Bestätigung als Mitteilung.");
-  }catch(e){ status("Beobachtung fehlgeschlagen: "+(e.message||e), true); }
-}
-
-if("serviceWorker" in navigator){ navigator.serviceWorker.register("sw.js").catch(()=>{}); }
-showWatchbar();
 
 // ---------- Bedienung ----------
 let typeTimer=null;
@@ -647,7 +345,7 @@ $("refresh").addEventListener("click", async()=>{ await initLocation(); plan(); 
 // Start: Standort holen, dann ggf. Ziel aus der Adresse (?ziel=...&mittel=...) – Vorbereitung für Siri
 (async()=>{
   const q = new URLSearchParams(location.search);
-  if(q.get("mittel")) state.hint = applyMittel(q.get("mittel"));
+  if(q.get("mittel")) $("mittel").value = q.get("mittel");
   await initLocation();
   if(q.get("ziel")){ $("ziel").value=q.get("ziel"); search(q.get("ziel")); }
 })();
