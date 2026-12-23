@@ -33,6 +33,11 @@
   button{flex:none}
   button{background:var(--accent);color:#111;border:none;font-weight:600;white-space:nowrap}
   button.ghost{background:var(--card2);color:var(--text)}
+  .favs{display:flex;gap:6px;flex-wrap:wrap}
+  .favs:empty{display:none}
+  .fav{font-size:14px;font-weight:600;padding:7px 11px;border-radius:999px;background:var(--card2);border:1px solid var(--line);color:var(--text);cursor:pointer;white-space:nowrap}
+  .fav.add{background:transparent;color:var(--muted);border-style:dashed}
+  .fav .x{margin-left:6px;color:var(--bad)}
   #suggest{display:none;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
   #suggest div{padding:10px 14px;border-bottom:1px solid var(--line);cursor:pointer}
   #suggest div:last-child{border-bottom:none}
@@ -88,6 +93,7 @@
     <input id="ziel" placeholder="Wohin? z. B. Connewitz Kreuz" enterkeyhint="search">
     <button type="submit">Los</button>
   </div>
+  <div id="favs" class="favs"></div>
   <div id="suggest"></div>
   <div class="row">
     <select id="mittel">
@@ -109,7 +115,7 @@
   Auto: Routen und Verkehrslage von Google ·
   Fahrplan- und Echtzeitdaten: <a href="https://transitous.org/sources/" target="_blank" rel="noopener">Transitous und Datenquellen</a> ·
   Karte: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>-Mitwirkende ·
-  Private, nicht-kommerzielle Nutzung · Version 4.4 · Kontakt und Quellcode: siehe GitHub-Repository
+  Private, nicht-kommerzielle Nutzung · Version 4.5 · Kontakt und Quellcode: siehe GitHub-Repository
 </footer>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
@@ -260,6 +266,8 @@ async function search(raw){
   state.hint = applyMittel(parsed.mittel);
   if(text !== raw) $("ziel").value = text;
   if(!text.trim()) return;
+  const fav = findFav(text);
+  if(fav){ useFav(fav); return; }
   status("Suche Ziel …");
   try{
     const matches = await geocode(text);
@@ -273,9 +281,52 @@ async function search(raw){
   }catch(e){ status("Zielsuche fehlgeschlagen: "+e.message, true); }
 }
 
+// ---------- Favoriten (nur auf diesem Gerät gespeichert) ----------
+const FAV_KEY = "va-favs";
+let favEdit = false;
+function loadFavs(){ try{ return JSON.parse(localStorage.getItem(FAV_KEY)||"[]"); }catch(_){ return []; } }
+function saveFavs(f){ try{ localStorage.setItem(FAV_KEY, JSON.stringify(f)); }catch(_){} }
+const normFav = x => String(x||"").toLowerCase().replace(/[^a-zäöüß0-9 ]/g," ").replace(/\s+/g," ").trim();
+function findFav(text){
+  const t = normFav(text); if(!t) return null;
+  const syn = {hause:["haus","heim","wohnung"], heim:["haus","heim"], redaktion:["redaktion","büro","arbeit","lvz"], büro:["redaktion","büro","arbeit"], arbeit:["redaktion","büro","arbeit"]};
+  const favs = loadFavs();
+  return favs.find(f=>normFav(f.name)===t)
+      || favs.find(f=>{ const n=normFav(f.name); return n.includes(t) || t.includes(n); })
+      || favs.find(f=>Object.entries(syn).some(([k,ws])=>t.includes(k) && ws.some(w=>normFav(f.name).includes(w))))
+      || null;
+}
+function renderFavs(){
+  const favs = loadFavs(), box = $("favs");
+  let h = favs.map((f,i)=>`<span class="fav" data-f="${i}">${esc(f.name)}${favEdit?'<span class="x">✕</span>':''}</span>`).join("");
+  const known = state.dest && favs.some(f=>Math.abs(f.lat-state.dest.lat)<1e-5 && Math.abs(f.lon-state.dest.lon)<1e-5);
+  if(state.dest && !known && !favEdit) h += `<span class="fav add" data-add="1">☆ Ziel merken</span>`;
+  if(favs.length) h += `<span class="fav add" data-edit="1">${favEdit?"Fertig":"✎"}</span>`;
+  box.innerHTML = h;
+  box.querySelectorAll("[data-f]").forEach(el=>el.onclick=()=>{
+    const f = favs[+el.dataset.f];
+    if(favEdit){ favs.splice(+el.dataset.f,1); saveFavs(favs); renderFavs(); return; }
+    useFav(f);
+  });
+  const add = box.querySelector("[data-add]");
+  if(add) add.onclick=()=>{
+    const name = prompt("Name für dieses Ziel, z. B. 🏠 Zuhause oder 📰 Redaktion:", state.dest.name);
+    if(!name || !name.trim()) return;
+    favs.push({name:name.trim().slice(0,30), lat:state.dest.lat, lon:state.dest.lon, id:state.dest.id||null, label:state.dest.name});
+    saveFavs(favs); renderFavs(); status("Gemerkt: "+name.trim());
+  };
+  const ed = box.querySelector("[data-edit]");
+  if(ed) ed.onclick=()=>{ favEdit=!favEdit; renderFavs(); if(favEdit) status("Favorit antippen zum Löschen, dann „Fertig“."); };
+}
+function useFav(f){
+  $("suggest").style.display="none";
+  chooseDest({lat:f.lat, lon:f.lon, id:f.id, type:f.id?"STOP":"ADDRESS", name:f.name});
+}
+
 function chooseDest(m){
   state.dest = {lat:m.lat, lon:m.lon, id:m.type==="STOP"?m.id:null, name:m.name};
   $("ziel").value = m.name;
+  renderFavs();
   plan();
 }
 
@@ -635,6 +686,8 @@ async function watchTrip(it){
 
 if("serviceWorker" in navigator){ navigator.serviceWorker.register("sw.js").catch(()=>{}); }
 showWatchbar();
+
+renderFavs();
 
 // ---------- Bedienung ----------
 let typeTimer=null;
