@@ -33,6 +33,8 @@
   button{flex:none}
   button{background:var(--accent);color:#111;border:none;font-weight:600;white-space:nowrap}
   button.ghost{background:var(--card2);color:var(--text)}
+  #zeit{flex:1.3 1 0;min-width:0;width:0;-webkit-appearance:none;appearance:none}
+  #wann{flex:1 1 0;min-width:0}
   .favs{display:flex;gap:6px;flex-wrap:wrap}
   .favs:empty{display:none}
   .fav{font-size:14px;font-weight:600;padding:7px 11px;border-radius:999px;background:var(--card2);border:1px solid var(--line);color:var(--text);cursor:pointer;white-space:nowrap}
@@ -103,6 +105,14 @@
     </select>
     <button type="button" class="ghost" id="refresh">↻ Neu</button>
   </div>
+  <div class="row">
+    <select id="wann">
+      <option value="now">Jetzt</option>
+      <option value="dep">Abfahrt um</option>
+      <option value="arr">Ankunft bis</option>
+    </select>
+    <input id="zeit" type="datetime-local" style="display:none">
+  </div>
 </form>
 
 <div id="watchbar"></div>
@@ -115,7 +125,7 @@
   Auto: Routen und Verkehrslage von Google ·
   Fahrplan- und Echtzeitdaten: <a href="https://transitous.org/sources/" target="_blank" rel="noopener">Transitous und Datenquellen</a> ·
   Karte: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>-Mitwirkende ·
-  Private, nicht-kommerzielle Nutzung · Version 4.5 · Kontakt und Quellcode: siehe GitHub-Repository
+  Private, nicht-kommerzielle Nutzung · Version 4.6 · Kontakt und Quellcode: siehe GitHub-Repository
 </footer>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
@@ -236,6 +246,49 @@ function showSuggestions(matches){
 }
 
 // Gesprochenen Satz zerlegen: "Zum Hauptbahnhof mit dem Rad" → Ziel + Verkehrsmittel
+// ---------- Zeitpunkt (Jetzt / Abfahrt um / Ankunft bis) ----------
+function whenNow(){ return $("wann").value==="now"; }
+function whenTime(){
+  if(whenNow()) return new Date();
+  const v = $("zeit").value; const d = v ? new Date(v) : new Date();
+  return isNaN(d) ? new Date() : d;
+}
+function arriveBy(){ return $("wann").value==="arr"; }
+function toLocalInput(d){ const p=n=>String(n).padStart(2,"0"); return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`; }
+function setWhen(mode, date){
+  $("wann").value = mode;
+  $("zeit").style.display = mode==="now" ? "none" : "block";
+  if(date) $("zeit").value = toLocalInput(date);
+  else if(mode!=="now" && !$("zeit").value){ const d=new Date(Date.now()+3600e3); d.setMinutes(Math.ceil(d.getMinutes()/15)*15,0,0); $("zeit").value=toLocalInput(d); }
+}
+function whenLabel(){
+  if(whenNow()) return "";
+  const d = whenTime(), dl = dayLabel(d.toISOString());
+  return `${arriveBy()?"Ankunft bis":"Abfahrt ab"} ${dl?dl+" ":""}${fmt(d.toISOString())}`;
+}
+// "morgen um 8", "um 9 Uhr da sein", "bis halb neun", "ab 7:30" aus einem Satz lösen
+function parseTime(text){
+  let t = " "+text+" ", day = 0, mode = null, h = null, m = 0;
+  if(/\sübermorgen\s/i.test(t)){ day=2; t=t.replace(/\sübermorgen\s/i," "); }
+  else if(/\smorgen\s/i.test(t)){ day=1; t=t.replace(/\smorgen\s/i," "); }
+  else if(/\sheute\s/i.test(t)){ t=t.replace(/\sheute\s/i," "); }
+  const re = /\s(um|ab|bis)\s+(halb\s+)?(\d{1,2})(?:[:.](\d{2}))?(\s*uhr)?(\s+(da\s+sein|dort\s+sein|ankommen|an))?(?=\s)/i;
+  const mm = t.match(re);
+  if(mm){
+    h = +mm[3]; m = mm[4] ? +mm[4] : 0;
+    if(mm[2]){ h = h-1; m = 30; }
+    mode = (mm[1].toLowerCase()==="bis" || mm[6]) ? "arr" : "dep";
+    t = t.replace(re," ");
+  }
+  t = t.replace(/\s(da\s+sein|ankommen|sein)\s*$/i," ");
+  t = t.replace(/\s(früh|morgens|vormittags)(?=\s)/ig," ").replace(/[,;]+\s*$/,"").replace(/\s+[,;]\s*/g," ");
+  if(h===null && !day) return {text:t.trim(), when:null};
+  const d = new Date(); d.setSeconds(0,0); d.setDate(d.getDate()+day);
+  if(h!==null){ d.setHours(h,m); if(!day && d < new Date(Date.now()-5*60e3)) d.setDate(d.getDate()+1); }
+  else { d.setHours(8,0); }
+  return {text:t.trim(), when:{mode:mode||"dep", date:d}};
+}
+
 function parseVoice(text){
   let t = " "+String(text||"").trim().replace(/[.!?]+$/,"")+" ";
   let mittel = null;
@@ -250,7 +303,8 @@ function parseVoice(text){
   }
   t = t.replace(/^\s*(ich\s+will\s+|ich\s+möchte\s+|bring\s+mich\s+)?(nach|zum|zur|zu|in\s+die|ins|in\s+den|an\s+den|an\s+die)\s+/i," ");
   t = t.replace(/\s+(fahren|gehen|kommen)\s*$/i," ");
-  return {ziel:t.trim(), mittel};
+  const pt = parseTime(t.trim());
+  return {ziel:pt.text, mittel, when:pt.when};
 }
 
 function applyMittel(m){
@@ -262,6 +316,7 @@ function applyMittel(m){
 
 async function search(raw){
   const parsed = parseVoice(raw);
+  if(parsed.when) setWhen(parsed.when.mode, parsed.when.date);
   const text = parsed.ziel || raw;
   state.hint = applyMittel(parsed.mittel);
   if(text !== raw) $("ziel").value = text;
@@ -360,7 +415,9 @@ async function planTransit(isRefresh){
       toPlace: state.dest.id || `${state.dest.lat},${state.dest.lon}`,
       detailedLegs:true, transitModes:"TRANSIT", directModes:"WALK",
       maxPreTransitTime:walk, maxPostTransitTime:walk, searchWindow:win,
-      numItineraries:5, language:"de"
+      numItineraries:5, language:"de",
+      time: whenNow() ? undefined : whenTime().toISOString(),
+      arriveBy: arriveBy() ? "true" : undefined
     });
     let res = await ask(1800, 3600);
     state.wide = false;
@@ -370,7 +427,14 @@ async function planTransit(isRefresh){
     }
     let its = (res.itineraries||[]).slice();
     // beste = früheste Ankunft, bei Gleichstand weniger Umstiege
-    its.sort((a,b)=> (new Date(a.endTime)-new Date(b.endTime)) || (a.transfers-b.transfers));
+    if(arriveBy()){
+      // bei "Ankunft bis": rechtzeitig ankommen, möglichst spät losfahren
+      const lim = whenTime().getTime() + 60e3;
+      its = its.filter(it=>new Date(it.endTime) <= lim);
+      its.sort((a,b)=> (new Date(b.startTime)-new Date(a.startTime)) || (a.transfers-b.transfers));
+    } else {
+      its.sort((a,b)=> (new Date(a.endTime)-new Date(b.endTime)) || (a.transfers-b.transfers));
+    }
     its = its.filter(it=>new Date(it.startTime) > Date.now()-60000).slice(0,3);
     const walk = (res.direct||[])[0];
     state.itineraries = its; state.walk = walk;
@@ -378,10 +442,11 @@ async function planTransit(isRefresh){
     render(!isRefresh);
     const t = new Date().toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"});
     let note = "";
-    if(its.length && dayLabel(its[0].startTime)) note = " · heute keine Verbindung mehr";
+    if(its.length && whenNow() && dayLabel(its[0].startTime)) note = " · heute keine Verbindung mehr";
+    if(!whenNow()) note = " · " + whenLabel() + (arriveBy() && its.length ? ` · spätestens los um ${fmt(its[0].startTime)}` : "");
     if(its.length && state.wide) note += " · erweiterte Suche: längerer Fußweg zur Haltestelle";
-    status(its.length ? `${state.hint||""}Stand ${t} · aktualisiert automatisch jede Minute${note}` : "Keine ÖPNV-Verbindung gefunden.", !its.length);
-    schedule(planTransit, 60000);
+    status(its.length ? `${state.hint||""}Stand ${t}${whenNow()?" · aktualisiert automatisch jede Minute":""}${note}` : "Keine ÖPNV-Verbindung gefunden"+(whenNow()?".":" für "+whenLabel()+"."), !its.length);
+    schedule(planTransit, whenNow() ? 60000 : 0);
   }catch(e){
     status("Verbindungssuche fehlgeschlagen: "+e.message+". Läuft die App über https?", true);
   }
@@ -489,20 +554,24 @@ async function planBike(isRefresh){
     const res = await api("/v6/plan",{
       fromPlace:`${state.here.lat},${state.here.lon}`,
       toPlace:`${state.dest.lat},${state.dest.lon}`,
-      directModes:"BIKE", transitModes:"", maxDirectTime:10800, detailedLegs:true, language:"de"
+      directModes:"BIKE", transitModes:"", maxDirectTime:10800, detailedLegs:true, language:"de",
+      time: whenNow() ? undefined : whenTime().toISOString(), arriveBy: arriveBy() ? "true" : undefined
     });
     const r = (res.direct||[])[0];
     if(!r){ $("list").innerHTML=""; layer.clearLayers(); status("Keine Radroute gefunden – vielleicht zu weit (über 3 Stunden)?", true); return; }
     state.itineraries=[r]; state.sel=0;
     const dist = (r.legs||[]).reduce((a,l)=>a+(l.distance||0),0);
-    const arr = new Date(Date.now()+r.duration*1000);
+    const base = arriveBy() ? whenTime().getTime() - r.duration*1000 : whenTime().getTime();
+    const arr = new Date(base + r.duration*1000);
+    const losTxt = whenNow() ? "" : `<div class="meta">Losfahren um <b style="color:var(--text)">${fmt(new Date(base).toISOString())}</b>${dayLabel(new Date(base).toISOString())?" ("+dayLabel(new Date(base).toISOString())+")":""}</div>`;
     $("list").innerHTML = `<div class="it sel">
+      ${losTxt}
       <div class="ithead"><div class="times">🚲 ${Math.round(r.duration/60)} min</div>
       <div class="meta">${dist?(dist/1000).toFixed(1).replace(".",",")+" km · ":""}an ${arr.toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"})}</div></div>
       <div class="meta">bis ${esc(state.dest.name)} · Route nach OpenStreetMap, ohne Verkehrslage</div>
       <div class="btns">${navButtons("rad")}</div></div>`;
     drawMap(true);
-    status("Radroute berechnet");
+    status("Radroute berechnet" + (whenNow() ? "" : " · " + whenLabel()));
   }catch(e){ status("Radroute fehlgeschlagen: "+e.message, true); }
 }
 
@@ -549,20 +618,33 @@ async function planAuto(isRefresh){
       state.gmap = new Map($("gmap"),{center:{lat:state.here.lat,lng:state.here.lon},zoom:13,
         disableDefaultUI:true, zoomControl:false, gestureHandling:"greedy", clickableIcons:false});
     }
-    const {routes} = await Route.computeRoutes({
+    const ask = dep => Route.computeRoutes({
       origin:{lat:state.here.lat,lng:state.here.lon},
       destination:{lat:state.dest.lat,lng:state.dest.lon},
       travelMode:"DRIVING", routingPreference:"TRAFFIC_AWARE", computeAlternativeRoutes:true,
       language:"de", region:"de",
+      ...(dep && dep > new Date(Date.now()+60e3) ? {departureTime: dep} : {}),
       fields:["durationMillis","staticDurationMillis","distanceMeters","path","description","viewport","warnings"]
     });
+    let dep = whenNow() ? null : whenTime(), routes;
+    if(arriveBy()){
+      // Ankunft bis: erst grob schätzen, dann mit der passenden Abfahrtszeit und Verkehrsprognose neu rechnen
+      const target = whenTime().getTime();
+      const first = (await ask(new Date(target - 30*60e3))).routes || [];
+      const d1 = first.length ? first[0].durationMillis : 30*60e3;
+      dep = new Date(target - d1 - 5*60e3);
+      routes = (await ask(dep)).routes;
+    } else {
+      routes = (await ask(dep)).routes;
+    }
+    state.carDep = dep;
     state.cars = (routes||[]).slice(0,3);
     if(!isRefresh || state.sel>=state.cars.length) state.sel=0;
     if(!state.cars.length){ $("list").innerHTML=""; status("Google findet keine Autoroute.", true); return; }
     renderCar(!isRefresh);
     const t = new Date().toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"});
-    status(`Stand ${t} · Verkehrslage aktualisiert alle 5 Minuten`);
-    schedule(planAuto, 300000);
+    status(whenNow() ? `Stand ${t} · Verkehrslage aktualisiert alle 5 Minuten` : `${whenLabel()} · Verkehrsprognose von Google`);
+    schedule(planAuto, whenNow() ? 300000 : 0);
   }catch(e){
     status("Autoroute fehlgeschlagen: "+(e.message||e), true);
   }
@@ -572,10 +654,14 @@ function renderCar(fit){
   const html = state.cars.map((r,i)=>{
     const dur = Math.round((r.durationMillis||0)/60000);
     const extra = Math.round(((r.durationMillis||0)-(r.staticDurationMillis||r.durationMillis||0))/60000);
-    const arr = new Date(Date.now()+(r.durationMillis||0)).toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"});
+    const target = arriveBy() ? whenTime().getTime() : null;
+    const startMs = target ? target - (r.durationMillis||0) - 5*60e3 : (state.carDep ? state.carDep.getTime() : Date.now());
+    const arr = new Date(startMs+(r.durationMillis||0)).toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"});
+    const los = whenNow() ? "" : `<div class="meta">Losfahren um <b style="color:var(--text)">${fmt(new Date(startMs).toISOString())}</b>${target?" (5 min Puffer)":""}</div>`;
     const tr = extra<=1 ? '<span class="traffic ok">freie Fahrt</span>'
              : `<span class="traffic ${extra>=10?"bad":"late"}">+${extra} min durch Verkehr</span>`;
     return `<div class="it ${i===state.sel?"sel":""}" data-i="${i}">
+      ${los}
       <div class="ithead"><div class="times">🚗 ${dur} min</div>
       <div class="meta">${((r.distanceMeters||0)/1000).toFixed(1).replace(".",",")} km · an ${arr}</div></div>
       <div class="meta">${r.description?"über "+esc(r.description)+" · ":""}${tr}</div>
@@ -688,6 +774,8 @@ if("serviceWorker" in navigator){ navigator.serviceWorker.register("sw.js").catc
 showWatchbar();
 
 renderFavs();
+$("wann").addEventListener("change", ()=>{ setWhen($("wann").value); plan(); });
+$("zeit").addEventListener("change", ()=>plan());
 
 // ---------- Bedienung ----------
 let typeTimer=null;
